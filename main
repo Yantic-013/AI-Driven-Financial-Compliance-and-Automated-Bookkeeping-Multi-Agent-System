@@ -1,0 +1,163 @@
+import json
+from datetime import datetime
+
+# ==========================================
+# 工具函数与 LLM 接口封装 (需替换为真实 API)
+# ==========================================
+def call_llm(system_prompt: str, user_input: str) -> str:
+    """
+    模拟调用大模型 API。
+    在实际项目中，请在此处替换为真实的 OpenAI/Gemini 调用代码。
+    """
+    # 模拟 InformationExtractionAgent 的输出
+    if "提取以下文本中的财务关键信息" in system_prompt:
+        return json.dumps({
+            "events": [
+                {"description": "打车去虹桥机场见客户", "amount": 150.0, "type": "交通费", "has_invoice": True, "invoice_type": "普票"},
+                {"description": "请客户在静安寺吃饭", "amount": 800.0, "type": "业务招待费", "has_invoice": True, "invoice_type": "专票"}
+            ]
+        })
+    
+    # 模拟 TaxComplianceAgent 的输出
+    elif "财税合规" in system_prompt:
+        if "业务招待费" in user_input:
+            return json.dumps({
+                "is_compliant": True, 
+                "adjusted_amount": 800.0, # 实际账面记录金额
+                "tax_note": "提示：根据地方小微企业税务政策，业务招待费通常只能按发生额的60%在企业所得税前扣除，最高不得超过当年销售(营业)收入的5‰。餐饮专票通常不可抵扣进项税额，需计入成本或费用。"
+            })
+        else:
+            return json.dumps({"is_compliant": True, "adjusted_amount": 150.0, "tax_note": "合规，正常入账。"})
+
+    # 模拟 AccountingAgent 的输出
+    elif "会计分录" in system_prompt:
+        if "交通费" in user_input:
+            return json.dumps({"debit": {"account": "管理费用-差旅费", "amount": 150.0}, "credit": {"account": "银行存款", "amount": 150.0}})
+        elif "业务招待费" in user_input:
+            return json.dumps({"debit": {"account": "管理费用-业务招待费", "amount": 800.0}, "credit": {"account": "银行存款", "amount": 800.0}})
+    
+    # 模拟 AuditAgent 的输出 (红蓝对抗)
+    elif "审计" in system_prompt:
+        return json.dumps({"audit_passed": True, "risk_level": "Low", "comments": "借贷平衡，科目使用符合小企业会计准则。已提示业务招待费的税调风险。"})
+    
+    return "{}"
+
+# ==========================================
+# Multi-Agent 类定义
+# ==========================================
+
+class InformationExtractionAgent:
+    """Agent 1: 负责从 OCR 文本或口语化描述中提取结构化数据"""
+    def process(self, raw_text: str) -> list:
+        print("[Agent 1 - 信息提取] 正在解析原始凭证文字...")
+        prompt = "作为财务助手，提取以下文本中的财务关键信息，输出 JSON 格式（包含金额、事由、发票类型等）。"
+        response = call_llm(prompt, raw_text)
+        return json.loads(response).get("events", [])
+
+class TaxComplianceAgent:
+    """Agent 2: 财税合规检查 (结合地方小微政策知识库)"""
+    def process(self, events: list) -> list:
+        print("[Agent 2 - 财税合规] 正在进行税务政策校验...")
+        compliant_events = []
+        prompt = "你是一个精通财税政策的合规专家。判断该笔费用是否合规，能否全额抵扣，并给出税务提示。"
+        for event in events:
+            response = call_llm(prompt, json.dumps(event))
+            compliance_result = json.loads(response)
+            event['tax_advice'] = compliance_result
+            compliant_events.append(event)
+            print(f"  -> 校验完成: {event['description']} | 提示: {compliance_result['tax_note']}")
+        return compliant_events
+
+class AccountingAgent:
+    """Agent 3: 自动生成标准会计分录"""
+    def process(self, events: list) -> list:
+        print("[Agent 3 - 会计记账] 正在生成复式记账分录...")
+        entries = []
+        prompt = "你是一名总账会计。根据业务描述，生成借贷相等的标准会计分录 JSON。"
+        for event in events:
+            response = call_llm(prompt, json.dumps(event))
+            entry = json.loads(response)
+            entry['original_event'] = event['description']
+            entry['date'] = datetime.now().strftime("%Y-%m-%d")
+            entries.append(entry)
+            print(f"  -> 生成分录: 借[{entry['debit']['account']}] {entry['debit']['amount']} | 贷[{entry['credit']['account']}] {entry['credit']['amount']}")
+        return entries
+
+class AuditAgent:
+    """Agent 4: 审计对抗 Agent，负责检查前置 Agent 的输出是否存在逻辑漏洞"""
+    def process(self, entries: list) -> bool:
+        print("[Agent 4 - 红队审计] 正在执行账目反欺诈与逻辑挑错...")
+        prompt = "你是一名严格的独立审计师。检查以下会计分录是否借贷必相等，科目设置是否合理，是否存在税务风险。"
+        response = call_llm(prompt, json.dumps(entries))
+        audit_result = json.loads(response)
+        if audit_result.get("audit_passed"):
+            print("  -> 审计通过！无重大风险。")
+            return True
+        else:
+            print(f"  -> 审计拦截！发现问题: {audit_result.get('comments')}")
+            return False
+
+class FinancialReportGenerator:
+    """工具类: 基于账目生成基础报表"""
+    def __init__(self):
+        self.ledger = {} # 简单总账
+
+    def post_entries(self, entries: list):
+        for entry in entries:
+            # 登记借方
+            debit_acc = entry['debit']['account']
+            self.ledger[debit_acc] = self.ledger.get(debit_acc, 0) + entry['debit']['amount']
+            # 登记贷方 (以负数表示资产减少或负债/权益增加，简化处理)
+            credit_acc = entry['credit']['account']
+            self.ledger[credit_acc] = self.ledger.get(credit_acc, 0) - entry['credit']['amount']
+
+    def generate_pnl_statement(self):
+        print("\n=== 自动化生成: 简易利润表片段 ===")
+        total_expense = 0
+        for account, balance in self.ledger.items():
+            if "费用" in account or "成本" in account:
+                print(f"科目: {account} | 本期发生额: {balance:.2f}")
+                total_expense += balance
+        print(f"--------------------------------")
+        print(f"费用总计: {total_expense:.2f}")
+        print("================================\n")
+
+
+# ==========================================
+# 主程序：工作流编排 (Workflow Orchestration)
+# ==========================================
+def main():
+    # 假设这是从微信语音转文字，或者票据 OCR 识别出来的一段杂乱输入
+    raw_input_text = "今天上午打车去虹桥机场见客户花了150块，下午请客户在静安寺吃饭吃了800块，饭店开的是餐饮专票。"
+    
+    print(f"【接收到原始输入】: {raw_input_text}\n")
+    print("-" * 40)
+
+    # 1. 实例化所有 Agent
+    extractor = InformationExtractionAgent()
+    tax_checker = TaxComplianceAgent()
+    accountant = AccountingAgent()
+    auditor = AuditAgent()
+    reporter = FinancialReportGenerator()
+
+    # 2. 触发长链协作流 (Long-chain collaboration)
+    # Step 1: 提取信息
+    extracted_events = extractor.process(raw_input_text)
+    
+    # Step 2: 财税规则校验
+    compliant_events = tax_checker.process(extracted_events)
+    
+    # Step 3: 生成会计分录
+    accounting_entries = accountant.process(compliant_events)
+    
+    # Step 4: 审计校验 (闭环反馈机制)
+    if auditor.process(accounting_entries):
+        # Step 5: 审计通过，入账并生成报表
+        print("\n[系统] 账目已锁定，正在生成财务报表...")
+        reporter.post_entries(accounting_entries)
+        reporter.generate_pnl_statement()
+    else:
+        print("\n[系统] 审计未通过，账目被驳回，等待人工复核或启动 Agent 重试机制。")
+
+if __name__ == "__main__":
+    main()
